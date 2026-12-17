@@ -1,4 +1,5 @@
 import networkx as nx
+import pytest
 from pyformlang.cfg import CFG
 
 from project.task6 import cfg_to_weak_normal_form, hellings_based_cfpq
@@ -118,3 +119,52 @@ def test_tensor_algorithm_matches_hellings_on_branching_graph():
     assert tensor_based_cfpq(
         cfg_to_rsm(grammar), graph, starts, finals
     ) == hellings_based_cfpq(grammar, graph, starts, finals)
+
+
+def test_tensor_bfs_keeps_source_rows_and_empty_paths(monkeypatch):
+    from project.task3 import AdjacencyMatrixFA
+
+    def forbidden_closure(*args, **kwargs):
+        pytest.fail("Reachability must be computed with multiple-source BFS")
+
+    monkeypatch.setattr(AdjacencyMatrixFA, "transitive_closure", forbidden_closure)
+    graph = nx.MultiDiGraph()
+    graph.add_edges_from(
+        (node, node + 1, {"label": label}) for node, label in enumerate("aabbab")
+    )
+    graph.add_node(99)
+    rsm = ebnf_to_rsm("S -> a S b | S S | $")
+
+    assert tensor_based_cfpq(rsm, graph) == {
+        *((node, node) for node in graph),
+        (0, 4),
+        (0, 6),
+        (1, 3),
+        (4, 6),
+    }
+    assert tensor_based_cfpq(rsm, graph, {0, 1, 4, 99}, {3, 6, 99}) == {
+        (0, 6),
+        (1, 3),
+        (4, 6),
+        (99, 99),
+    }
+
+
+def test_tensor_bfs_handles_recursive_cycles_and_shared_box_calls():
+    graph = nx.MultiDiGraph()
+    graph.add_edges_from(
+        [
+            (10, 20, {"label": "open"}),
+            (20, 30, {"label": "read"}),
+            (30, 20, {"label": "retry"}),
+            (30, 40, {"label": "close"}),
+            (40, 50, {"label": "open"}),
+            (50, 60, {"label": "read"}),
+            (60, 70, {"label": "close"}),
+        ]
+    )
+    rsm = ebnf_to_rsm(
+        "S -> Block Block\nBlock -> open Body close\nBody -> read (retry read)*"
+    )
+
+    assert tensor_based_cfpq(rsm, graph) == {(10, 70)}

@@ -103,6 +103,20 @@ def _rsm_to_matrix_automaton(
     )
 
 
+def _reachable_from_sources(adjacency: csr_matrix, sources: list[int]) -> csr_matrix:
+    reached = csr_matrix(
+        ([True] * len(sources), (range(len(sources)), sources)),
+        shape=(len(sources), adjacency.shape[0]),
+        dtype=bool,
+    )
+    frontier = reached
+    while frontier.nnz:
+        candidates = frontier @ adjacency
+        frontier = candidates != candidates.multiply(reached)
+        reached = reached + frontier
+    return reached
+
+
 def tensor_based_cfpq(
     rsm: RecursiveAutomaton,
     graph: DiGraph,
@@ -115,6 +129,17 @@ def tensor_based_cfpq(
     if graph_size == 0 or rsm.initial_label not in rsm.boxes:
         return set()
 
+    entry_states = sorted(rsm_automaton.start_indices)
+    entry_rows = {
+        entry: slice(index * graph_size, (index + 1) * graph_size)
+        for index, entry in enumerate(entry_states)
+    }
+    sources = [
+        entry * graph_size + vertex
+        for entry in entry_states
+        for vertex in range(graph_size)
+    ]
+
     for label in rsm.boxes:
         graph_automaton.matrices[label] = csr_matrix(
             (graph_size, graph_size), dtype=bool
@@ -124,16 +149,18 @@ def tensor_based_cfpq(
     while changed:
         changed = False
         product = intersect_automata(rsm_automaton, graph_automaton)
-        closure = product.transitive_closure()
+        adjacency = csr_matrix((product.num_states, product.num_states), dtype=bool)
+        for matrix in product.matrices.values():
+            adjacency += matrix
+        reachable = _reachable_from_sources(adjacency, sources)
 
         for label, (box_starts, box_finals) in box_boundaries.items():
             inferred = csr_matrix((graph_size, graph_size), dtype=bool)
             for box_start in box_starts:
-                row_start = box_start * graph_size
                 for box_final in box_finals:
                     column_start = box_final * graph_size
-                    inferred += closure[
-                        row_start : row_start + graph_size,
+                    inferred += reachable[
+                        entry_rows[box_start],
                         column_start : column_start + graph_size,
                     ]
 
